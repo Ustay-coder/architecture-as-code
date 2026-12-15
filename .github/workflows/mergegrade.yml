@@ -1,0 +1,19 @@
+# MergeGrade measurement. Calls the reusable workflow in the public mergegrade/open-source
+# repository, which measures test coverage and type checks and sends the numbers (never your
+# code) to MergeGrade with this run's GitHub OIDC token. It never fails your CI.
+name: MergeGrade
+
+on:
+  pull_request:
+  push:
+    branches: ["main"]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  measure:
+    uses: mergegrade/open-source/.github/workflows/measure.yml@v1
+    with:
+      audience: https://app.mergegrade.dev

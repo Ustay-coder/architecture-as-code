@@ -292,3 +292,10 @@ package-specific guide for whatever you touched, and make sure CI is green on th
 - User docs: https://calm.finos.org (calm-hub also serves generated Swagger)
 - Issues: https://github.com/finos/architecture-as-code/issues
 - Discussions: https://github.com/finos/architecture-as-code/discussions
+
+<!-- mergegrade:rules -->
+## Code quality (MergeGrade)
+
+Follow the rules in `.mergegrade/ai-rules.md` when you write or change TypeScript or JavaScript or Java in this repository.
+To raise a pull request's MergeGrade grade, follow `.claude/skills/mergegrade-fix/SKILL.md`.
+<!-- /mergegrade:rules -->
