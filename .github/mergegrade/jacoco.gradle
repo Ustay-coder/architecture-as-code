@@ -1,0 +1,20 @@
+// MergeGrade's Gradle init script, used only by .github/mergegrade/measure-java.mjs:
+//   gradle --init-script .github/mergegrade/jacoco.gradle test jacocoTestReport
+// It adds JaCoCo to every Java project for that run, writes the XML report the script reads,
+// and lets the report run after failing tests (measure-java.mjs reports those as failed).
+// Your build files are not changed.
+allprojects { project ->
+    project.plugins.withId('java') {
+        project.apply plugin: 'jacoco'
+        project.jacoco.toolVersion = '0.8.16'
+        project.tasks.withType(Test).configureEach {
+            ignoreFailures = true
+        }
+        project.tasks.named('jacocoTestReport') {
+            dependsOn project.tasks.named('test')
+            reports {
+                xml.required = true
+            }
+        }
+    }
+}
