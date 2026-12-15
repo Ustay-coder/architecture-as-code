@@ -35,7 +35,7 @@ const SKIPPED_DIR = /(^|\/)(node_modules|dist|build|out|coverage|vendor|venv|sit
  * @typedef {{ tool: string, status: string, errors: number | null }} Typecheck
  * @typedef {{ total?: { lines?: Count, branches?: Count } } | null} JsonSummary vitest's and jest's json-summary
  * @typedef {{ totals?: { num_statements?: number, covered_lines?: number, num_branches?: number, covered_branches?: number } } | null} PyReport
- * @typedef {{ dependencies?: object, devDependencies?: object, scripts?: { test?: string } }} PackageJson
+ * @typedef {{ dependencies?: object, devDependencies?: object, scripts?: { test?: string }, workspaces?: unknown }} PackageJson
  * @typedef {{ env: Record<string, string>, args: string[] }} NodeTestCommand
  * @typedef {{ runner: string | null, testFiles: number | null, coverage: Coverage, typecheck: Typecheck }} LanguagePart one language, measured
  */
@@ -197,7 +197,32 @@ function ensureVitestBrowser(sys) {
 /** Whether vitest or jest ran at least one test, from its summary line ("Tests  3 passed",
  *  "Tests:       1 failed, 2 passed"). A runner that never started (missing browser, config
  *  error) says nothing about the project's tests. @param {CommandResult} result */
-export const ranJsTests = (result) => /^\s*Tests:?\s+.*\b\d+ (passed|failed)\b/m.test(result.stdout + "\n" + (result.stderr || ""));
+export const ranJsTests = (result) => /^\s*Tests:?\s+.*\b\d+ (passed|failed)\b/m.test(stripColor(result.stdout + "\n" + (result.stderr || "")));
+
+/** Output without terminal colour codes: vitest colours its summary even in CI logs. */
+const stripColor = (text) => text.replace(/\x1b\[[0-9;]*m/g, "");
+
+/** Root files that make one vitest run cover every workspace package with its own settings. */
+const WORKSPACE_FILES = ["vitest.workspace.ts", "vitest.workspace.js", "vitest.workspace.mjs", "vitest.workspace.json"];
+/** Root vitest or jest configs, which do the same when they list `projects`. */
+const ROOT_CONFIGS = ["vitest.config.ts", "vitest.config.mts", "vitest.config.js", "vitest.config.mjs", "jest.config.js", "jest.config.ts", "jest.config.mjs", "jest.config.cjs"];
+
+/** The workspace globs in package.json: npm's array, or yarn's `{ packages }`. @param {PackageJson} pkg @returns {unknown[]} */
+function workspaceGlobs(pkg) {
+  const w = pkg.workspaces;
+  if (Array.isArray(w)) return w;
+  return w && typeof w === "object" && Array.isArray(w.packages) ? w.packages : [];
+}
+
+/** Whether the package is a workspace root (npm, yarn or pnpm) whose packages each bring
+ *  their own test settings and need building first. One run at the root then tests every
+ *  package without its settings and measures nothing true (D-140). A root setting that lists
+ *  the packages as projects is the exception. @param {System} sys @param {PackageJson} pkg */
+export function untestedWorkspaces(sys, pkg) {
+  if (!workspaceGlobs(pkg).length && !sys.exists("pnpm-workspace.yaml")) return false;
+  if (WORKSPACE_FILES.some((f) => sys.exists(f))) return false;
+  return !ROOT_CONFIGS.some((f) => /\bprojects\b/.test(sys.readText(f) || ""));
+}
 
 /** @param {System} sys @param {string | null} runner @param {number} tests @returns {Coverage} */
 export function jsCoverage(sys, runner, tests) {
@@ -205,6 +230,7 @@ export function jsCoverage(sys, runner, tests) {
   if (!runner) return { status: "no_runner" };
   if (runner === "node:test") return nodeTestCoverage(sys);
   if (runner !== "vitest" && runner !== "jest") return { status: "unsupported_runner" };
+  if (untestedWorkspaces(sys, jsonObject(sys, "package.json") || {})) return { status: "workspaces" };
   sys.removeDir(COVERAGE_DIR);
   if (runner === "vitest") ensureVitestBrowser(sys);
   const result = sys.run("npx", coverageCommand(sys, runner), COVERAGE_TIMEOUT_MS);
@@ -370,18 +396,23 @@ export function pyright(sys) {
 
 // ── One result for the repository ──
 /** Problems in the order they are reported when no language could be measured. */
-const PROBLEMS = ["failed", "no_report", "unsupported_runner", "no_runner", "no_tests"];
+const PROBLEMS = ["failed", "workspaces", "no_report", "unsupported_runner", "no_runner", "no_tests"];
+/** A language whose tests exist but whose run broke or could not be measured: the others'
+ *  numbers alone would read as the whole repository's, so none are reported. */
+const BROKEN = ["failed", "workspaces", "no_report"];
 
 /**
  * One coverage for the repository: the measured languages' counts added together. When none
- * was measured, the first problem in PROBLEMS order.
+ * was measured, or one language's run broke, the first problem in PROBLEMS order, and no
+ * verdict on the tests.
  * @param {Coverage[]} parts
  */
 export function combineCoverage(parts) {
   const ok = parts.filter((p) => p.status === "ok");
   const ran = parts.filter((p) => typeof p.passed === "boolean");
-  const testsPassed = ran.length ? ran.every((p) => p.passed) : null;
-  if (!ok.length) return { coverage: { status: PROBLEMS.find((s) => parts.some((p) => p.status === s)) || "no_tests" }, testsPassed };
+  const broken = parts.some((p) => BROKEN.includes(p.status));
+  const testsPassed = ran.some((p) => p.passed === false) ? false : ran.length && !broken ? true : null;
+  if (!ok.length || broken) return { coverage: { status: PROBLEMS.find((s) => parts.some((p) => p.status === s)) || "no_tests" }, testsPassed };
   const add = (key) => {
     const counts = ok.map((p) => p[key]).filter(Boolean);
     return counts.length ? counts.reduce((a, c) => ({ covered: a.covered + c.covered, total: a.total + c.total }), { covered: 0, total: 0 }) : null;
